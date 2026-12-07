@@ -23,39 +23,40 @@ public static class PhotinoAppBuilderExtensions
             configureServices(builder.Services);
             return builder;
         }
+    }
 
-        /// <summary>
-        /// Configures common default services, configuration sources, and logging providers.
-        /// </summary>
-        /// <param name="appOptions">The application options used to configure defaults.</param>
-        /// <returns>The current <see cref="PhotinoAppBuilder"/>.</returns>
-        internal PhotinoAppBuilder UseDefaults(PhotinoAppOptions appOptions)
+    /// <summary>
+    /// Configures common default services, configuration sources, and logging providers.
+    /// </summary>
+    /// <param name="builder">The builder to configure.</param>
+    /// <param name="appOptions">The application options used to configure defaults.</param>
+    /// <returns>The current <see cref="PhotinoAppBuilder"/>.</returns>
+    internal static PhotinoAppBuilder UseDefaults(this PhotinoAppBuilder builder, PhotinoAppOptions appOptions)
+    {
+        ArgumentNullException.ThrowIfNull(appOptions);
+
+        var contentRootPath = PathResolver.ResolveContentRootPath(appOptions.ContentRootPath, AppContext.BaseDirectory);
+        builder.Configuration.SetBasePath(contentRootPath);
+
+        builder.Configuration.AddJsonFile("appsettings.json", optional: true, reloadOnChange: true);
+
+        string environmentName = appOptions.GetEnvironmentName(builder.Configuration["PhotinoX:EnvironmentName"] ?? "Production");
+        builder.Configuration.AddJsonFile($"appsettings.{environmentName}.json", optional: true, reloadOnChange: true);
+
+        builder.Configuration.AddEnvironmentVariables();
+        if (appOptions.Args is { Length: > 0 })
         {
-            ArgumentNullException.ThrowIfNull(appOptions);
-
-            var contentRootPath = PathResolver.ResolveContentRootPath(appOptions.ContentRootPath, AppContext.BaseDirectory);
-            builder.Configuration.SetBasePath(contentRootPath);
-
-            builder.Configuration.AddJsonFile("appsettings.json", optional: true, reloadOnChange: true);
-
-            string environmentName = appOptions.GetEnvironmentName(builder.Configuration["PhotinoX:EnvironmentName"] ?? "Production");
-            builder.Configuration.AddJsonFile($"appsettings.{environmentName}.json", optional: true, reloadOnChange: true);
-
-            builder.Configuration.AddEnvironmentVariables();
-            if (appOptions.Args is { Length: > 0 })
-            {
-                builder.Configuration.AddCommandLine(appOptions.Args);
-            }
-
-            builder.Services.Configure<PhotinoAppSettings>(builder.Configuration.GetSection("PhotinoX"));
-
-            builder.Services.AddLogging(logging =>
-            {
-                logging.AddConfiguration(builder.Configuration.GetSection("Logging"));
-                logging.AddSimpleConsole();
-            });
-
-            return builder;
+            builder.Configuration.AddCommandLine(appOptions.Args);
         }
+
+        builder.Services.Configure<PhotinoAppSettings>(builder.Configuration.GetSection("PhotinoX"));
+
+        builder.Services.AddLogging(logging =>
+        {
+            logging.AddConfiguration(builder.Configuration.GetSection("Logging"));
+            logging.AddSimpleConsole();
+        });
+
+        return builder;
     }
 }

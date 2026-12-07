@@ -41,7 +41,7 @@ public sealed class PhotinoAppBuilder
 
         if (useDefaults)
         {
-            PhotinoAppBuilderExtensions.UseDefaults(this, appOptions);
+            this.UseDefaults(appOptions);
         }
 
         Debug.Assert(_configuration.IsValueCreated == useDefaults);
