@@ -17,6 +17,7 @@ builder.UseMainWindow(app =>
 {
     var window = new PhotinoWindow()
         .ApplySettings(app.GetMainWindowConfiguration(), app.Environment);
+    window.Menu = DashboardMenu.BuildMainWindowMenu();
 
     window.WebMessageReceived += OnWebMessageReceived;
     window.NewWindowRequested += OnNewWindowRequested;
@@ -44,8 +45,23 @@ builder.UseMainWindow(app =>
 builder.ConfigureApplication(application =>
 {
     application.ShutdownMode = PhotinoShutdownMode.OnMainWindowClose;
+    application.MainMenu = DashboardMenu.BuildApplicationMenu();
 });
 
 using var app = builder.Build();
+
+app.Application.MenuItemInvoked += (_, eventArgs) =>
+{
+    switch (eventArgs.ItemId)
+    {
+        case DashboardMenu.OpenDetailsId:
+            app.Services.GetRequiredService<DashboardMessageHandler>().OpenDetailsWindow(app);
+            break;
+
+        case DashboardMenu.CloseDetailsId:
+            app.Services.GetRequiredService<DashboardMessageHandler>().CloseDetailsWindow();
+            break;
+    }
+};
 
 return app.Run();

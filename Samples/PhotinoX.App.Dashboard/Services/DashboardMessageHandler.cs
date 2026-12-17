@@ -45,6 +45,7 @@ public sealed class DashboardMessageHandler(
         if (_detailsWindow is { IsClosed: false })
         {
             _detailsWindow.BringToFront();
+            UpdateCloseDetailsEnabled(app, enabled: true);
             return;
         }
 
@@ -63,12 +64,29 @@ public sealed class DashboardMessageHandler(
         {
             state.MarkDetailsWindowClosed();
             _detailsWindow = null;
+            UpdateCloseDetailsEnabled(app, enabled: false);
         });
 
         _detailsWindow = detailsWindow;
         state.MarkDetailsWindowOpen();
+        UpdateCloseDetailsEnabled(app, enabled: true);
 
         detailsWindow.Show();
+    }
+
+    public void CloseDetailsWindow()
+    {
+        if (_detailsWindow is { IsClosed: false })
+            _detailsWindow.Close();
+    }
+
+    private static void UpdateCloseDetailsEnabled(PhotinoApp app, bool enabled)
+    {
+        if (app.Application.IsShuttingDown)
+            return;
+
+        if (app.MainWindow.Menu is { } menu && menu.TryGetMenuItem(DashboardMenu.CloseDetailsId, out var item))
+            item.Enabled = enabled;
     }
 
     private void SendSnapshot(PhotinoApp app, PhotinoWindow window)

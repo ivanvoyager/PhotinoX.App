@@ -15,6 +15,7 @@ using var app = PhotinoApp.CreateBuilder(args)
     {
         return new PhotinoWindow()
             .ApplySettings(app.GetMainWindowConfiguration(), app.Environment)
+            .SetMenu(DashboardMenu.BuildMainWindowMenu())
             .RegisterWebMessageReceivedHandler((sender, args) =>
             {
                 if (sender is not PhotinoWindow sourceWindow)
@@ -32,10 +33,23 @@ using var app = PhotinoApp.CreateBuilder(args)
                 }
             });
     })
-    .ConfigureApplication(application =>
-    {
-        application.ShutdownMode = PhotinoShutdownMode.OnMainWindowClose;
-    })
+    .ConfigureApplication(application => application
+        .SetShutdownMode(PhotinoShutdownMode.OnMainWindowClose)
+        .SetMainMenu(DashboardMenu.BuildApplicationMenu()))
     .Build();
+
+app.Application.MenuItemInvoked += (_, eventArgs) =>
+{
+    switch (eventArgs.ItemId)
+    {
+        case DashboardMenu.OpenDetailsId:
+            app.Services.GetRequiredService<DashboardMessageHandler>().OpenDetailsWindow(app);
+            break;
+
+        case DashboardMenu.CloseDetailsId:
+            app.Services.GetRequiredService<DashboardMessageHandler>().CloseDetailsWindow();
+            break;
+    }
+};
 
 return app.Run();
