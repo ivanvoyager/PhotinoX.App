@@ -24,9 +24,13 @@ public sealed partial class PhotinoApp : IDisposable, IAsyncDisposable
 
     private readonly Func<PhotinoApp, PhotinoWindow>? _mainWindowFactory;
     private readonly Action<PhotinoApp>? _beforeDispose;
+#if NET9_0_OR_GREATER
+    private readonly Lock _lifecycleLock = new();
+#else
+    private readonly object _lifecycleLock = new();
+#endif
     private int _isRunning;
     private int _state;
-    private int _appServicesInitialized;
 
     private static int s_appCreated;
 
@@ -105,27 +109,16 @@ public sealed partial class PhotinoApp : IDisposable, IAsyncDisposable
     /// Initializes registered application initialization services using the root service provider.
     /// </summary>
     /// <remarks>
-    /// Registered <see cref="IPhotinoInitializeService"/> instances are executed at most once per application.
+    /// Called by <see cref="PhotinoAppBuilder.Build"/> when <see cref="PhotinoAppOptions.InitializeAppServices"/> is enabled.
     /// </remarks>
-    public void InitializeAppServices()
+    internal void InitializeAppServices()
     {
         ThrowIfDisposingOrDisposed();
 
-        if (Interlocked.CompareExchange(ref _appServicesInitialized, 1, 0) != 0)
-            return;
+        var initServices = Services.GetServices<IPhotinoInitializeService>();
 
-        try
-        {
-            var initServices = Services.GetServices<IPhotinoInitializeService>();
-
-            foreach (var instance in initServices)
-                instance.Initialize(Services);
-        }
-        catch
-        {
-            Volatile.Write(ref _appServicesInitialized, 0);
-            throw;
-        }
+        foreach (var instance in initServices)
+            instance.Initialize(Services);
     }
 
     /// <summary>
@@ -145,10 +138,15 @@ public sealed partial class PhotinoApp : IDisposable, IAsyncDisposable
     /// </exception>
     public int Run(PhotinoWindow? mainWindow = null)
     {
-        ThrowIfDisposingOrDisposed();
+        lock (_lifecycleLock)
+        {
+            ThrowIfDisposingOrDisposed();
 
-        if (Interlocked.CompareExchange(ref _isRunning, 1, 0) != 0)
-            ThrowApplicationAlreadyRunning();
+            if (_isRunning != 0)
+                ThrowApplicationAlreadyRunning();
+
+            _isRunning = 1;
+        }
 
         try
         {
@@ -157,7 +155,8 @@ public sealed partial class PhotinoApp : IDisposable, IAsyncDisposable
         }
         finally
         {
-            Volatile.Write(ref _isRunning, 0);
+            lock (_lifecycleLock)
+                Volatile.Write(ref _isRunning, 0);
         }
     }
 
@@ -166,7 +165,7 @@ public sealed partial class PhotinoApp : IDisposable, IAsyncDisposable
     /// </summary>
     public void Dispose()
     {
-        if (Interlocked.CompareExchange(ref _state, States.Disposing, States.NotDisposed) != States.NotDisposed)
+        if (!TryBeginDispose())
             return;
 
         try
@@ -194,7 +193,7 @@ public sealed partial class PhotinoApp : IDisposable, IAsyncDisposable
     /// </returns>
     public async ValueTask DisposeAsync()
     {
-        if (Interlocked.CompareExchange(ref _state, States.Disposing, States.NotDisposed) != States.NotDisposed)
+        if (!TryBeginDispose())
             return;
 
         try
@@ -214,6 +213,21 @@ public sealed partial class PhotinoApp : IDisposable, IAsyncDisposable
         finally
         {
             Volatile.Write(ref _state, States.Disposed);
+        }
+    }
+
+    private bool TryBeginDispose()
+    {
+        lock (_lifecycleLock)
+        {
+            if (_state != States.NotDisposed)
+                return false;
+
+            if (_isRunning != 0)
+                ThrowApplicationCannotDisposeWhileRunning();
+
+            _state = States.Disposing;
+            return true;
         }
     }
 

@@ -39,4 +39,11 @@ partial class PhotinoApp
     {
         throw new InvalidOperationException($"The {typeof(PhotinoApp).FullName} application is already running.");
     }
+
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowApplicationCannotDisposeWhileRunning()
+    {
+        throw new InvalidOperationException($"The {typeof(PhotinoApp).FullName} application cannot be disposed while it is running.");
+    }
 }

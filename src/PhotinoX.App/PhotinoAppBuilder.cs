@@ -1,4 +1,6 @@
 ﻿using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -19,6 +21,7 @@ public sealed class PhotinoAppBuilder
     private readonly Lazy<PhotinoEnvironment> _environment;
 
     private bool _initializeAppServices;
+    private int _buildStarted;
 
     private Func<IServiceProvider>? _createServiceProvider;
     private Action<PhotinoApplication>? _configureApplication;
@@ -200,14 +203,17 @@ public sealed class PhotinoAppBuilder
     }
 
     /// <summary>
-    /// Builds the <see cref="PhotinoApp"/>.
+    /// Builds the <see cref="PhotinoApp"/>. The builder is single-use.
     /// </summary>
     /// <returns>A configured <see cref="PhotinoApp"/>.</returns>
     /// <exception cref="InvalidOperationException">
-    /// Thrown when a <see cref="PhotinoApp"/> instance has already been created in the current process.
+    /// Thrown when the builder has already been built or a <see cref="PhotinoApp"/> instance has already been created in the current process.
     /// </exception>
     public PhotinoApp Build()
     {
+        if (Interlocked.CompareExchange(ref _buildStarted, 1, 0) != 0)
+            ThrowBuilderAlreadyBuilt();
+
         ConfigureDefaultLogging();
 
         IServiceProvider serviceProvider = _createServiceProvider is not null
@@ -311,4 +317,11 @@ public sealed class PhotinoAppBuilder
     }
 
     private sealed record LoggingBuilder(IServiceCollection Services) : ILoggingBuilder;
+
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowBuilderAlreadyBuilt()
+    {
+        throw new InvalidOperationException("This PhotinoAppBuilder has already been built.");
+    }
 }

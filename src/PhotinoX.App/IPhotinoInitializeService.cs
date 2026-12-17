@@ -4,8 +4,8 @@
 /// Represents a service that is initialized after the application's root service provider has been built.
 /// </summary>
 /// <remarks>
-/// Registered services are initialized by <see cref="PhotinoApp.InitializeAppServices"/>.
-/// By default, <see cref="PhotinoAppBuilder.Build"/> calls that method automatically.
+/// Registered services are initialized during <see cref="PhotinoAppBuilder.Build"/> unless
+/// <see cref="PhotinoAppOptions.InitializeAppServices"/> is disabled.
 /// </remarks>
 public interface IPhotinoInitializeService
 {

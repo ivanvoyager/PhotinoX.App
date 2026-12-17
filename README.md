@@ -68,7 +68,7 @@ using var app = builder.Build();
 return app.Run();
 ```
 
-`Build()` creates the application and its root service provider. `Run()` only runs the native application message loop and does not dispose the application. The caller must dispose the built application by using `using`, `await using`, `Dispose()`, or `DisposeAsync()`.
+`Build()` creates the application and its root service provider and can be called only once per builder. `Run()` only runs the native application message loop and does not dispose the application. The caller must dispose the built application by using `using`, `await using`, `Dispose()`, or `DisposeAsync()`.
 
 ## Application builder
 
@@ -122,6 +122,14 @@ return app.Run();
 ### Application lifetime
 
 `PhotinoApp.Run()` runs the native application message loop. It does not dispose the application when the message loop exits.
+
+`PhotinoAppBuilder.Build()` is single-use: a second call on the same builder, including after a failed build, throws `InvalidOperationException`.
+
+The built application enforces these lifetime rules:
+
+- `Run()` throws `ObjectDisposedException` after disposal has started.
+- `Dispose()` and `DisposeAsync()` are idempotent; repeated calls do not dispose services again.
+- Disposing while `Run()` is active throws `InvalidOperationException`. Dispose the application after the message loop returns.
 
 Use synchronous disposal:
 
@@ -353,11 +361,10 @@ var builder = PhotinoApp.CreateBuilder(new PhotinoAppOptions
 //     .UseAppServicesInitialization(false);
 
 using var app = builder.Build();
-
-app.InitializeAppServices();
-
 return app.Run();
 ```
+
+When automatic initialization is disabled, `IPhotinoInitializeService` instances are not initialized during `Build()`.
 
 ## Services and logging
 
