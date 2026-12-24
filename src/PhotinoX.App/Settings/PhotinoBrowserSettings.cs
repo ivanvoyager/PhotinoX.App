@@ -24,10 +24,13 @@ public sealed class PhotinoBrowserSettings
     public bool? ContextMenuEnabled { get; set; }
 
     /// <summary>
-    /// Gets or sets whether browser zoom is enabled.
+    /// Gets or sets whether the user can zoom the page with the keyboard, the mouse wheel and
+    /// gestures supported by the platform.
     /// </summary>
     /// <remarks>
-    /// This only works on Windows.
+    /// Windows: gates Ctrl+wheel, Ctrl+± and pinch; changing it reloads the page. macOS: gates
+    /// trackpad pinch, which changes page zoom. Linux: stored only. <see cref="Zoom"/> still works
+    /// when this is false.
     /// </remarks>
     public bool? ZoomEnabled { get; set; }
 
