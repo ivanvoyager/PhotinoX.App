@@ -42,15 +42,24 @@ internal static class DashboardMenu
     private static PhotinoMenuShortcut CloseDetailsShortcut()
         => new("Q", PhotinoMenuShortcutModifiers.Control);
 
+    private static PhotinoMenuShortcut ZoomInShortcut()
+        => new("=", PhotinoMenuShortcutModifiers.Primary);
+
+    private static PhotinoMenuShortcut ZoomOutShortcut()
+        => new("-", PhotinoMenuShortcutModifiers.Primary);
+
+    private static PhotinoMenuShortcut ResetZoomShortcut()
+        => new("0", PhotinoMenuShortcutModifiers.Primary);
+
     private static PhotinoMenuItem BuildViewMenu()
     {
         var view = PhotinoMenuItem.Submenu("view", "View");
         view.Items
             .AddCommand("reload", "Reload", PhotinoMenuItemRole.Reload)
             .AddSeparator()
-            .AddCommand("zoom-in", "Zoom In", PhotinoMenuItemRole.ZoomIn)
-            .AddCommand("zoom-out", "Zoom Out", PhotinoMenuItemRole.ZoomOut)
-            .AddCommand("reset-zoom", "Reset Zoom", PhotinoMenuItemRole.ResetZoom)
+            .AddCommand("zoom-in", "Zoom In", PhotinoMenuItemRole.ZoomIn, ZoomInShortcut())
+            .AddCommand("zoom-out", "Zoom Out", PhotinoMenuItemRole.ZoomOut, ZoomOutShortcut())
+            .AddCommand("reset-zoom", "Reset Zoom", PhotinoMenuItemRole.ResetZoom, ResetZoomShortcut())
             .AddSeparator()
             .AddCommand("toggle-fullscreen", "Toggle Full Screen", PhotinoMenuItemRole.ToggleFullScreen);
         return view;

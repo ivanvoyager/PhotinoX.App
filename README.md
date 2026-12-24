@@ -192,6 +192,8 @@ PhotinoX
         "Resizable": true
       },
       "Browser": {
+        "ZoomEnabled": true,
+        "Zoom": 100,
         "DevToolsEnabled": true,
         "ContextMenuEnabled": true,
         "BrowserAcceleratorKeysEnabled": true,

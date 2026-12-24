@@ -29,8 +29,9 @@ public sealed class PhotinoBrowserSettings
     /// </summary>
     /// <remarks>
     /// Windows: gates Ctrl+wheel, Ctrl+± and pinch; changing it reloads the page. macOS: gates
-    /// trackpad pinch, which changes page zoom. Linux: stored only. <see cref="Zoom"/> still works
-    /// when this is false.
+    /// trackpad pinch, which changes page zoom. Linux: stored only; user zoom comes from the
+    /// ZoomIn/ZoomOut/ResetZoom menu roles with an explicit MenuShortcut. <see cref="Zoom"/> still
+    /// works when this is false.
     /// </remarks>
     public bool? ZoomEnabled { get; set; }
 
