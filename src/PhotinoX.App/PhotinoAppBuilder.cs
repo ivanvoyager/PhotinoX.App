@@ -17,7 +17,7 @@ namespace PhotinoX.App;
 public sealed class PhotinoAppBuilder
 {
     private readonly ServiceCollection _services = [];
-    private readonly Lazy<ConfigurationManager> _configuration;
+    private readonly ConfigurationManager _configuration = new();
     private readonly Lazy<PhotinoEnvironment> _environment;
 
     private bool _initializeAppServices;
@@ -28,13 +28,23 @@ public sealed class PhotinoAppBuilder
     private Action<PhotinoApp>? _beforeDispose;
     private Func<PhotinoApp, PhotinoWindow>? _mainWindowFactory;
 
+    /// <summary>
+    /// Initializes a new instance of the <see cref="PhotinoAppBuilder"/> class.
+    /// </summary>
+    /// <param name="appOptions">The application options that configure initialization services and the environment.</param>
+    /// <param name="useDefaults">
+    /// <see langword="true"/> to apply the default configuration (appsettings.json, environment variables,
+    /// command-line arguments, logging, and settings binding); otherwise, <see langword="false"/> to start with an
+    /// empty configuration.
+    /// </param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="appOptions"/> is <see langword="null"/>.</exception>
     internal PhotinoAppBuilder(PhotinoAppOptions appOptions, bool useDefaults = true)
     {
         ArgumentNullException.ThrowIfNull(appOptions);
 
-        var configuration = new Lazy<ConfigurationManager>(static () => new ConfigurationManager());
-        Services.AddSingleton<IConfiguration>(sp => configuration.Value);
-        _configuration = configuration;
+        // The builder owns the configuration until Build() succeeds; the instance registration keeps the
+        // container from disposing it, so ownership is transferred to the application only on a successful build.
+        Services.AddSingleton<IConfiguration>(_configuration);
 
         var environment = new Lazy<PhotinoEnvironment>(() => CreateEnvironment(appOptions, useDefaults));
         Services.AddSingleton(sp => environment.Value);
@@ -47,7 +57,6 @@ public sealed class PhotinoAppBuilder
             this.UseDefaults(appOptions);
         }
 
-        Debug.Assert(_configuration.IsValueCreated == useDefaults);
         Debug.Assert(_environment.IsValueCreated == false);
     }
 
@@ -59,7 +68,7 @@ public sealed class PhotinoAppBuilder
     /// <summary>
     /// A collection of configuration providers for the application to compose. This is useful for adding new configuration sources and providers.
     /// </summary>
-    public ConfigurationManager Configuration => _configuration.Value;
+    public ConfigurationManager Configuration => _configuration;
 
     /// <summary>
     /// Information about the environment an application is running in.
@@ -84,10 +93,19 @@ public sealed class PhotinoAppBuilder
         }
     }
 
+    /// <summary>
+    /// Creates the application environment from options and, when defaults are enabled, from configuration values.
+    /// </summary>
+    /// <param name="appOptions">
+    /// The application options providing explicit content root, web root, environment name, and application name.
+    /// </param>
+    /// <param name="useDefaults">
+    /// <see langword="true"/> to fall back to configuration values and default names; otherwise, <see langword="false"/>
+    /// to use the option values only.
+    /// </param>
+    /// <returns>The resolved application environment.</returns>
     private PhotinoEnvironment CreateEnvironment(PhotinoAppOptions appOptions, bool useDefaults)
     {
-        Debug.WriteLineIf(_configuration.IsValueCreated != useDefaults, "Configuration is instantiated");
-
         string contentRootPath, webRootPath;
         if (useDefaults)
         {
@@ -166,7 +184,11 @@ public sealed class PhotinoAppBuilder
     /// Callbacks are invoked in registration order when <see cref="PhotinoApp.Dispose"/> or
     /// <see cref="PhotinoApp.DisposeAsync"/> is called. Application services remain available
     /// while callbacks are executing. If a callback throws an exception, subsequent callbacks
-    /// are not invoked, but the service provider is still disposed.
+    /// are not invoked, but the service provider is still disposed. If more than one disposal step
+    /// fails, every exception is preserved in an <see cref="AggregateException"/>.
+    /// Callbacks must not call <see cref="PhotinoApp.Dispose"/> or synchronously wait for
+    /// <see cref="PhotinoApp.DisposeAsync"/> on the same application: disposal is already in progress,
+    /// and waiting for it from a callback would deadlock.
     /// </remarks>
     public PhotinoAppBuilder ConfigureBeforeDispose(Action<PhotinoApp> callback)
     {
@@ -207,27 +229,37 @@ public sealed class PhotinoAppBuilder
     /// </summary>
     /// <returns>A configured <see cref="PhotinoApp"/>.</returns>
     /// <exception cref="InvalidOperationException">
-    /// Thrown when the builder has already been built or a <see cref="PhotinoApp"/> instance has already been created in the current process.
+    /// Thrown when the builder has already been built or the underlying <see cref="PhotinoApplication"/> instance
+    /// has already been created in the current process.
     /// </exception>
+    /// <remarks>
+    /// The builder owns the <see cref="ConfigurationManager"/> until the build succeeds. On success, ownership
+    /// is transferred to the returned application, which disposes the configuration after the application
+    /// services. The configuration is registered as an externally owned service instance, so the service provider
+    /// (including a custom container) never disposes it. If the build fails, the builder disposes the configuration
+    /// it owns.
+    /// </remarks>
     public PhotinoApp Build()
     {
         if (Interlocked.CompareExchange(ref _buildStarted, 1, 0) != 0)
             ThrowBuilderAlreadyBuilt();
 
-        ConfigureDefaultLogging();
-
-        IServiceProvider serviceProvider = _createServiceProvider is not null
-            ? _createServiceProvider()
-            : _services.BuildServiceProvider(new ServiceProviderOptions
-            {
-                ValidateScopes = Environment.IsDevelopment,
-                ValidateOnBuild = Environment.IsDevelopment
-            });
-
+        IServiceProvider? serviceProvider = null;
         PhotinoApplication? application = null;
         PhotinoApp? app = null;
+
         try
         {
+            ConfigureDefaultLogging();
+
+            serviceProvider = _createServiceProvider is not null
+                ? _createServiceProvider()
+                : _services.BuildServiceProvider(new ServiceProviderOptions
+                {
+                    ValidateScopes = Environment.IsDevelopment,
+                    ValidateOnBuild = Environment.IsDevelopment
+                });
+
             // Mark the service collection as read-only to prevent future modifications
             _services.MakeReadOnly();
 
@@ -239,7 +271,7 @@ public sealed class PhotinoAppBuilder
             application = new PhotinoApplication();
             ConfigureApplication(application, appSettings);
 
-            app = new PhotinoApp(serviceProvider, application, _mainWindowFactory, _beforeDispose);
+            app = new PhotinoApp(serviceProvider, application, _configuration, _mainWindowFactory, _beforeDispose);
 
             // Initialize application services that need access to the built root service provider.
             if (_initializeAppServices)
@@ -254,40 +286,50 @@ public sealed class PhotinoAppBuilder
         }
     }
 
-    private static void SafeDispose(IServiceProvider serviceProvider, PhotinoApplication? application, PhotinoApp? app)
+    private void SafeDispose(
+        IServiceProvider? serviceProvider,
+        PhotinoApplication? application,
+        PhotinoApp? app)
     {
         try
         {
             if (app is not null)
-            {
-                try
-                {
-                    app.Dispose();
-                }
-                finally
-                {
-                    app.ResetCurrent();
-                }
-            }
+                app.Dispose();
+            else if (serviceProvider is IAsyncDisposable asyncDisposable)
+                asyncDisposable.DisposeAsync().AsTask().GetAwaiter().GetResult();
             else
-            {
-                try
-                {
-                    if (serviceProvider is IAsyncDisposable asyncDisposable)
-                        asyncDisposable.DisposeAsync().AsTask().GetAwaiter().GetResult();
-                    else
-                        (serviceProvider as IDisposable)?.Dispose();
-                }
-                finally
-                {
-                    application?.ResetCurrent();
-                }
-            }
+                (serviceProvider as IDisposable)?.Dispose();
         }
         catch (Exception ex)
         {
+            TraceSafeDisposeFailure(ex);
+        }
+
+        try
+        {
+            // The configuration is registered as an externally owned instance, so the service provider never
+            // disposes it. The application owns it once created; otherwise the builder disposes it.
+            if (app is null)
+                _configuration.Dispose();
+        }
+        catch (Exception ex)
+        {
+            TraceSafeDisposeFailure(ex);
+        }
+
+        try
+        {
+            application?.ResetCurrent();
+        }
+        catch (Exception ex)
+        {
+            TraceSafeDisposeFailure(ex);
+        }
+
+        static void TraceSafeDisposeFailure(Exception exception)
+        {
             // Preserve the original build exception.
-            var message = $"Exception during safe dispose: {ex}";
+            var message = $"Exception during safe dispose: {exception}";
             Trace.WriteLine(message);
             Debug.Fail(message);
         }

@@ -15,52 +15,47 @@ namespace PhotinoX.App;
 /// </remarks>
 public sealed partial class PhotinoApp : IDisposable, IAsyncDisposable
 {
-    private static class States
-    {
-        public const int NotDisposed = 0;// default value of _state
-        public const int Disposing = 1;
-        public const int Disposed = 2;
-    }
-
     private readonly Func<PhotinoApp, PhotinoWindow>? _mainWindowFactory;
     private readonly Action<PhotinoApp>? _beforeDispose;
+    private readonly ConfigurationManager _ownedConfiguration;
 #if NET9_0_OR_GREATER
     private readonly Lock _lifecycleLock = new();
 #else
     private readonly object _lifecycleLock = new();
 #endif
+    private TaskCompletionSource? _disposeCompletion;
     private int _isRunning;
-    private int _state;
 
-    private static int s_appCreated;
-
+    /// <summary>
+    /// Creates an application.
+    /// </summary>
+    /// <param name="services">The application's root service provider.</param>
+    /// <param name="application">The underlying Photino application.</param>
+    /// <param name="configuration">
+    /// The configuration owned by the application. It is passed for lifetime management only and is disposed
+    /// after <paramref name="services"/>, so services can still read configuration values while they are being
+    /// disposed. <see cref="Configuration"/> continues to resolve <see cref="IConfiguration"/> from
+    /// <paramref name="services"/>.
+    /// </param>
+    /// <param name="mainWindowFactory">The optional main-window factory.</param>
+    /// <param name="beforeDispose">The optional callback invoked before disposal.</param>
     internal PhotinoApp(
         IServiceProvider services,
         PhotinoApplication application,
+        ConfigurationManager configuration,
         Func<PhotinoApp, PhotinoWindow>? mainWindowFactory = null,
         Action<PhotinoApp>? beforeDispose = null)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(application);
-
-        if (Interlocked.CompareExchange(ref s_appCreated, 1, 0) == 1)
-            ThrowApplicationAlreadyCreated();
+        ArgumentNullException.ThrowIfNull(configuration);
 
         Services = services;
         Application = application;
+        _ownedConfiguration = configuration;
         _mainWindowFactory = mainWindowFactory;
         _beforeDispose = beforeDispose;
-
-        Current = this;
     }
-
-    /// <summary>
-    /// Gets the current <see cref="PhotinoApp"/> instance.
-    /// </summary>
-    /// <remarks>
-    /// Only one <see cref="PhotinoApp"/> instance can be created in a process.
-    /// </remarks>
-    public static PhotinoApp Current { get; private set; } = null!;
 
     /// <summary>
     /// Gets the application's configured services.
@@ -95,9 +90,29 @@ public sealed partial class PhotinoApp : IDisposable, IAsyncDisposable
     /// </exception>
     public PhotinoWindow MainWindow => Application.MainWindow ?? ThrowMainWindowNotCreated();
 
+    /// <summary>
+    /// Gets a value indicating whether the application message loop is running.
+    /// </summary>
+    internal bool IsRunning => Volatile.Read(ref _isRunning) != 0;
+
+    /// <summary>
+    /// Gets a value indicating whether the application has started disposal.
+    /// </summary>
+    /// <remarks>
+    /// The check rejects new work started after disposal begins; it does not synchronize work that is
+    /// already running concurrently with disposal.
+    /// </remarks>
+    internal bool IsDisposed => Volatile.Read(ref _disposeCompletion) is not null;
+
+    /// <summary>
+    /// Creates the main window through the configured main-window factory.
+    /// </summary>
+    /// <returns>The created main window.</returns>
+    /// <exception cref="ObjectDisposedException">Thrown when the application has already been disposed.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when no main-window factory has been configured.</exception>
     private PhotinoWindow CreateMainWindow()
     {
-        ThrowIfDisposingOrDisposed();
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
 
         if (_mainWindowFactory is null)
             ThrowMainWindowNotConfigured();
@@ -113,7 +128,7 @@ public sealed partial class PhotinoApp : IDisposable, IAsyncDisposable
     /// </remarks>
     internal void InitializeAppServices()
     {
-        ThrowIfDisposingOrDisposed();
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
 
         var initServices = Services.GetServices<IPhotinoInitializeService>();
 
@@ -138,15 +153,7 @@ public sealed partial class PhotinoApp : IDisposable, IAsyncDisposable
     /// </exception>
     public int Run(PhotinoWindow? mainWindow = null)
     {
-        lock (_lifecycleLock)
-        {
-            ThrowIfDisposingOrDisposed();
-
-            if (_isRunning != 0)
-                ThrowApplicationAlreadyRunning();
-
-            _isRunning = 1;
-        }
+        TryBeginRun();
 
         try
         {
@@ -155,34 +162,64 @@ public sealed partial class PhotinoApp : IDisposable, IAsyncDisposable
         }
         finally
         {
-            lock (_lifecycleLock)
-                Volatile.Write(ref _isRunning, 0);
+            EndRun();
         }
     }
 
     /// <summary>
     /// Releases the resources used by the application.
     /// </summary>
+    /// <remarks>
+    /// Disposal invokes the before-dispose callbacks, disposes the application services, and then disposes the
+    /// configuration owned by the application. Concurrent calls wait for the disposal that is already in progress
+    /// to complete and observe the same failure. If more than one step fails, every exception is preserved in an
+    /// <see cref="AggregateException"/>. Do not call <see cref="Dispose"/> or synchronously wait for
+    /// <see cref="DisposeAsync"/> from a callback registered with <see cref="PhotinoAppBuilder.ConfigureBeforeDispose"/>:
+    /// disposal is already in progress, and waiting for it from that callback would deadlock.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">
+    /// Thrown when the application is running. Disposal does not change the application state in that case.
+    /// </exception>
     public void Dispose()
     {
-        if (!TryBeginDispose())
+        if (!TryBeginDispose(out var completion))
+        {
+            completion.Task.GetAwaiter().GetResult();
             return;
+        }
+
+        List<Exception>? exceptions = null;
 
         try
         {
-            try
-            {
-                _beforeDispose?.Invoke(this);
-            }
-            finally
-            {
-                (Services as IDisposable)?.Dispose();
-            }
+            _beforeDispose?.Invoke(this);
         }
-        finally
+        catch (Exception ex)
         {
-            Volatile.Write(ref _state, States.Disposed);
+            (exceptions ??= []).Add(ex);
         }
+
+        try
+        {
+            (Services as IDisposable)?.Dispose();
+        }
+        catch (Exception ex)
+        {
+            (exceptions ??= []).Add(ex);
+        }
+
+        try
+        {
+            _ownedConfiguration.Dispose();
+        }
+        catch (Exception ex)
+        {
+            (exceptions ??= []).Add(ex);
+        }
+
+        CompleteDisposal(completion, exceptions);
+
+        completion.Task.GetAwaiter().GetResult();
     }
 
     /// <summary>
@@ -191,53 +228,149 @@ public sealed partial class PhotinoApp : IDisposable, IAsyncDisposable
     /// <returns>
     /// A task that represents the asynchronous dispose operation.
     /// </returns>
-    public async ValueTask DisposeAsync()
+    /// <remarks>
+    /// Disposal invokes the before-dispose callbacks, disposes the application services, and then disposes the
+    /// configuration owned by the application. Concurrent calls return and await the same in-flight disposal task
+    /// and observe the same failure. If synchronous disposal is already in progress, the returned task completes
+    /// when that disposal finishes. If more than one step fails, every exception is preserved in an
+    /// <see cref="AggregateException"/>.
+    /// Do not call <see cref="Dispose"/> or synchronously wait for <see cref="DisposeAsync"/> from a callback
+    /// registered with <see cref="PhotinoAppBuilder.ConfigureBeforeDispose"/>: disposal is already in progress,
+    /// and waiting for it from that callback would deadlock.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">
+    /// Thrown when the application is running. Disposal does not change the application state in that case.
+    /// </exception>
+    public ValueTask DisposeAsync()
     {
-        if (!TryBeginDispose())
-            return;
+        if (!TryBeginDispose(out var completion))
+            return new ValueTask(completion.Task);
 
-        try
-        {
-            try
-            {
-                _beforeDispose?.Invoke(this);
-            }
-            finally
-            {
-                if (Services is IAsyncDisposable asyncDisposable)
-                    await asyncDisposable.DisposeAsync().ConfigureAwait(false);
-                else
-                    (Services as IDisposable)?.Dispose();
-            }
-        }
-        finally
-        {
-            Volatile.Write(ref _state, States.Disposed);
-        }
+        _ = DisposeAsyncCore(completion);
+        return new ValueTask(completion.Task);
     }
 
-    private bool TryBeginDispose()
+    /// <summary>
+    /// Moves the application into the running state.
+    /// </summary>
+    /// <remarks>
+    /// The running and disposing transitions share one lock, so starting the message loop and starting
+    /// disposal are mutually exclusive: whichever transition wins first is observed by the other one.
+    /// <see cref="Run"/> calls this method before touching native resources; tests use it together with
+    /// <see cref="EndRun"/> to exercise lifecycle guards without starting the native message loop.
+    /// </remarks>
+    /// <exception cref="ObjectDisposedException">Thrown when disposal has already started.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when the application is already running.</exception>
+    internal void TryBeginRun()
     {
         lock (_lifecycleLock)
         {
-            if (_state != States.NotDisposed)
+            ObjectDisposedException.ThrowIf(IsDisposed, this);
+            ThrowIfAlreadyRunning();
+
+            Volatile.Write(ref _isRunning, 1);
+        }
+    }
+
+    /// <summary>
+    /// Moves the application back to the idle state after the message loop exits.
+    /// </summary>
+    internal void EndRun()
+    {
+        Volatile.Write(ref _isRunning, 0);
+    }
+
+    /// <summary>
+    /// Starts a single application disposal operation or returns the completion of the operation already in progress.
+    /// </summary>
+    /// <param name="completion">
+    /// The completion source of the application disposal, whether this call started it or not. The caller must
+    /// complete it only when the method returns <see langword="true"/>.
+    /// </param>
+    /// <returns>
+    /// <see langword="true"/> if the caller must start disposal and complete <paramref name="completion"/>;
+    /// otherwise, <see langword="false"/> when disposal was already started.
+    /// </returns>
+    /// <exception cref="InvalidOperationException">
+    /// Thrown when the application is running. Disposal does not change the application state in that case.
+    /// </exception>
+    private bool TryBeginDispose(out TaskCompletionSource completion)
+    {
+        lock (_lifecycleLock)
+        {
+            if (_disposeCompletion is not null)
+            {
+                completion = _disposeCompletion;
                 return false;
+            }
 
-            if (_isRunning != 0)
-                ThrowApplicationCannotDisposeWhileRunning();
+            ThrowIfDisposingWhileRunning();
 
-            _state = States.Disposing;
+            completion = _disposeCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             return true;
         }
     }
 
-    internal void ResetCurrent()
+    /// <summary>
+    /// Runs asynchronous disposal and completes the shared disposal task.
+    /// </summary>
+    /// <param name="completion">The completion source published by <see cref="TryBeginDispose"/>.</param>
+    private async Task DisposeAsyncCore(TaskCompletionSource completion)
     {
-        Application.ResetCurrent();
+        List<Exception>? exceptions = null;
 
-        if (ReferenceEquals(Current, this))
-            Current = null!;
+        try
+        {
+            _beforeDispose?.Invoke(this);
+        }
+        catch (Exception ex)
+        {
+            (exceptions ??= []).Add(ex);
+        }
 
-        Volatile.Write(ref s_appCreated, 0);
+        try
+        {
+            if (Services is IAsyncDisposable asyncDisposable)
+                await asyncDisposable.DisposeAsync().ConfigureAwait(false);
+            else
+                (Services as IDisposable)?.Dispose();
+        }
+        catch (Exception ex)
+        {
+            (exceptions ??= []).Add(ex);
+        }
+
+        try
+        {
+            _ownedConfiguration.Dispose();
+        }
+        catch (Exception ex)
+        {
+            (exceptions ??= []).Add(ex);
+        }
+
+        CompleteDisposal(completion, exceptions);
+    }
+
+    /// <summary>
+    /// Completes the application disposal with the failures collected from the disposal steps.
+    /// </summary>
+    /// <param name="completion">The completion source of the application disposal.</param>
+    /// <param name="exceptions">
+    /// The failures observed while disposing, in disposal order, or <see langword="null"/> when every step
+    /// succeeded.
+    /// </param>
+    /// <remarks>
+    /// A single failure is reported as the original exception object. Multiple failures are reported as an
+    /// <see cref="AggregateException"/> that preserves each step's exception without unwrapping it.
+    /// </remarks>
+    private static void CompleteDisposal(TaskCompletionSource completion, List<Exception>? exceptions)
+    {
+        if (exceptions is null)
+            completion.SetResult();
+        else if (exceptions.Count == 1)
+            completion.SetException(exceptions[0]);
+        else
+            completion.SetException(new AggregateException($"Disposing the {typeof(PhotinoApp).Name} failed.", exceptions));
     }
 }

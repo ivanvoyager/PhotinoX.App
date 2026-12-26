@@ -9,4 +9,8 @@
     <ProjectReference Include="..\src\PhotinoX.App\PhotinoX.App.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <PackageReference Include="Autofac.Extensions.DependencyInjection" Version="11.0.3" />
+  </ItemGroup>
+
 </Project>
