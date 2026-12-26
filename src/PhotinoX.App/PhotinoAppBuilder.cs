@@ -166,7 +166,11 @@ public sealed class PhotinoAppBuilder
     /// Callbacks are invoked in registration order when <see cref="PhotinoApp.Dispose"/> or
     /// <see cref="PhotinoApp.DisposeAsync"/> is called. Application services remain available
     /// while callbacks are executing. If a callback throws an exception, subsequent callbacks
-    /// are not invoked, but the service provider is still disposed.
+    /// are not invoked, but the service provider is still disposed. If disposing the service
+    /// provider also fails, both exceptions are preserved in an <see cref="AggregateException"/>.
+    /// Callbacks must not call <see cref="PhotinoApp.Dispose"/> or synchronously wait for
+    /// <see cref="PhotinoApp.DisposeAsync"/> on the same application: disposal is already in progress,
+    /// and waiting for it from a callback would deadlock.
     /// </remarks>
     public PhotinoAppBuilder ConfigureBeforeDispose(Action<PhotinoApp> callback)
     {
@@ -207,27 +211,36 @@ public sealed class PhotinoAppBuilder
     /// </summary>
     /// <returns>A configured <see cref="PhotinoApp"/>.</returns>
     /// <exception cref="InvalidOperationException">
-    /// Thrown when the builder has already been built or a <see cref="PhotinoApp"/> instance has already been created in the current process.
+    /// Thrown when the builder has already been built or the underlying <see cref="PhotinoApplication"/> instance
+    /// has already been created in the current process.
     /// </exception>
     public PhotinoApp Build()
     {
         if (Interlocked.CompareExchange(ref _buildStarted, 1, 0) != 0)
             ThrowBuilderAlreadyBuilt();
 
-        ConfigureDefaultLogging();
-
-        IServiceProvider serviceProvider = _createServiceProvider is not null
-            ? _createServiceProvider()
-            : _services.BuildServiceProvider(new ServiceProviderOptions
-            {
-                ValidateScopes = Environment.IsDevelopment,
-                ValidateOnBuild = Environment.IsDevelopment
-            });
-
+        IServiceProvider? serviceProvider = null;
+        bool configurationCaptured = false;
         PhotinoApplication? application = null;
         PhotinoApp? app = null;
+
         try
         {
+            ConfigureDefaultLogging();
+
+            serviceProvider = _createServiceProvider is not null
+                ? _createServiceProvider()
+                : _services.BuildServiceProvider(new ServiceProviderOptions
+                {
+                    ValidateScopes = Environment.IsDevelopment,
+                    ValidateOnBuild = Environment.IsDevelopment
+                });
+
+            // If configuration was created through the builder before Build(), let the root container own it so it is
+            // disposed together with the services on both successful disposal and failed-build cleanup.
+            if (_configuration.IsValueCreated)
+                configurationCaptured = serviceProvider.GetService<IConfiguration>() is not null;
+
             // Mark the service collection as read-only to prevent future modifications
             _services.MakeReadOnly();
 
@@ -249,45 +262,57 @@ public sealed class PhotinoAppBuilder
         }
         catch (Exception)
         {
-            SafeDispose(serviceProvider, application, app);
+            var unownedConfiguration = configurationCaptured || !_configuration.IsValueCreated
+                ? null
+                : _configuration.Value;
+
+            SafeDispose(serviceProvider, unownedConfiguration, application, app);
             throw;
         }
     }
 
-    private static void SafeDispose(IServiceProvider serviceProvider, PhotinoApplication? application, PhotinoApp? app)
+    private static void SafeDispose(
+        IServiceProvider? serviceProvider,
+        ConfigurationManager? unownedConfiguration,
+        PhotinoApplication? application,
+        PhotinoApp? app)
     {
         try
         {
             if (app is not null)
-            {
-                try
-                {
-                    app.Dispose();
-                }
-                finally
-                {
-                    app.ResetCurrent();
-                }
-            }
+                app.Dispose();
+            else if (serviceProvider is IAsyncDisposable asyncDisposable)
+                asyncDisposable.DisposeAsync().AsTask().GetAwaiter().GetResult();
             else
-            {
-                try
-                {
-                    if (serviceProvider is IAsyncDisposable asyncDisposable)
-                        asyncDisposable.DisposeAsync().AsTask().GetAwaiter().GetResult();
-                    else
-                        (serviceProvider as IDisposable)?.Dispose();
-                }
-                finally
-                {
-                    application?.ResetCurrent();
-                }
-            }
+                (serviceProvider as IDisposable)?.Dispose();
         }
         catch (Exception ex)
         {
+            TraceSafeDisposeFailure(ex);
+        }
+
+        try
+        {
+            unownedConfiguration?.Dispose();
+        }
+        catch (Exception ex)
+        {
+            TraceSafeDisposeFailure(ex);
+        }
+
+        try
+        {
+            application?.ResetCurrent();
+        }
+        catch (Exception ex)
+        {
+            TraceSafeDisposeFailure(ex);
+        }
+
+        static void TraceSafeDisposeFailure(Exception exception)
+        {
             // Preserve the original build exception.
-            var message = $"Exception during safe dispose: {ex}";
+            var message = $"Exception during safe dispose: {exception}";
             Trace.WriteLine(message);
             Debug.Fail(message);
         }

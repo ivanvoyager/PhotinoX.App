@@ -89,7 +89,7 @@ It provides:
 
 The builder configures services, the underlying `PhotinoApplication`, the main-window factory, application initialization, pre-disposal callbacks, and custom service-provider creation.
 
-When using `PhotinoAppBuilder`, use `PhotinoApp.Current` to access the built application. Do not access `PhotinoApplication.Current` before `Build()`, because it creates the underlying `PhotinoApplication` instance and prevents the builder from creating its own application.
+`PhotinoApp` is not exposed through a process-wide static accessor: keep the instance returned by `Build()` and obtain application services through `app.Services` or dependency injection. Do not access `PhotinoApplication.Current` before `Build()`, because it creates the underlying `PhotinoApplication` instance and prevents the builder from creating its own application.
 
 Example using the `appsettings.json` configuration shown below:
 
@@ -129,6 +129,7 @@ The built application enforces these lifetime rules:
 
 - `Run()` throws `ObjectDisposedException` after disposal has started.
 - `Dispose()` and `DisposeAsync()` are idempotent; repeated calls do not dispose services again.
+- Concurrent `Dispose()` and `DisposeAsync()` calls wait for the disposal already in progress and observe the same failure.
 - Disposing while `Run()` is active throws `InvalidOperationException`. Dispose the application after the message loop returns.
 
 Use synchronous disposal:
@@ -155,7 +156,9 @@ builder.ConfigureBeforeDispose(app =>
 });
 ```
 
-Callbacks are invoked in registration order. Application services remain available while callbacks execute. If a callback throws, subsequent callbacks are not invoked, but the root service provider is still disposed.
+Callbacks are invoked in registration order. Application services remain available while callbacks execute. If a callback throws, subsequent callbacks are not invoked, but the root service provider is still disposed. If disposing the service provider also fails, both exceptions are preserved in an `AggregateException`.
+
+Callbacks must not call `Dispose()` or synchronously wait for `DisposeAsync()` on the same application: disposal is already in progress, and waiting for it from a callback would deadlock.
 
 ## Configuration
 
